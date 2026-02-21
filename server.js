@@ -234,7 +234,49 @@ async function sendETH(toAddress, amountWei) {
 /**
  * Create a new commitment pool
  */
-app.post('/pools', (req, res) => {
+
+// ============================================================================
+// WHITELIST MIDDLEWARE
+// ============================================================================
+
+let _whitelistCache = null;
+let _whitelistCacheTime = 0;
+const WHITELIST_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+
+async function fetchWhitelist() {
+  const now = Date.now();
+  if (_whitelistCache && (now - _whitelistCacheTime) < WHITELIST_CACHE_TTL) {
+    return _whitelistCache;
+  }
+  try {
+    const res = await fetch('https://www.owockibot.xyz/api/whitelist');
+    const data = await res.json();
+    _whitelistCache = new Set(data.map(e => (e.address || e).toLowerCase()));
+    _whitelistCacheTime = now;
+    return _whitelistCache;
+  } catch (err) {
+    console.error('Whitelist fetch failed:', err.message);
+    if (_whitelistCache) return _whitelistCache;
+    return new Set();
+  }
+}
+
+function requireWhitelist(addressField = 'address') {
+  return async (req, res, next) => {
+    const addr = req.body?.[addressField] || req.body?.creator || req.body?.participant || req.body?.sender || req.body?.from || req.body?.address;
+    if (!addr) {
+      return res.status(400).json({ error: 'Address required' });
+    }
+    const whitelist = await fetchWhitelist();
+    if (!whitelist.has(addr.toLowerCase())) {
+      return res.status(403).json({ error: 'Invite-only. Tag @owockibot on X to request access.' });
+    }
+    next();
+  };
+}
+
+
+app.post('/pools', requireWhitelist(), (req, res) => {
   const { name, description, goal, recipient, deadlineDays } = req.body;
 
   if (!name || !goal || !recipient) {
@@ -355,7 +397,7 @@ app.get('/pools/:id', (req, res) => {
  * Make a commitment (pledge without sending funds)
  * Optional: stakeTxHash - tx where user sent stake to treasury (returned on fulfill, slashed on no-show)
  */
-app.post('/commitments', async (req, res) => {
+app.post('/commitments', requireWhitelist(), async (req, res) => {
   const { poolId, address, amount, message, stakeTxHash } = req.body;
 
   if (!poolId || !address || !amount) {
@@ -478,7 +520,7 @@ app.post('/commitments', async (req, res) => {
  * Withdraw a commitment (before pool is activated)
  * Stakes are returned on withdraw (no penalty for early exit before activation)
  */
-app.post('/commitments/:id/withdraw', (req, res) => {
+app.post('/commitments/:id/withdraw', requireWhitelist(), (req, res) => {
   const commitment = commitments.get(req.params.id);
   if (!commitment) return res.status(404).json({ error: 'Commitment not found' });
 
@@ -524,7 +566,7 @@ app.post('/commitments/:id/withdraw', (req, res) => {
 /**
  * Fulfill commitment with actual funds
  */
-app.post('/contributions', async (req, res) => {
+app.post('/contributions', requireWhitelist(), async (req, res) => {
   const { poolId, address, txHash } = req.body;
 
   if (!poolId || !address || !txHash) {
@@ -615,7 +657,7 @@ app.post('/contributions', async (req, res) => {
 /**
  * Distribute funds to recipient (after pool is funded)
  */
-app.post('/pools/:id/distribute', async (req, res) => {
+app.post('/pools/:id/distribute', requireWhitelist(), async (req, res) => {
   const pool = pools.get(req.params.id);
   if (!pool) return res.status(404).json({ error: 'Pool not found' });
 
